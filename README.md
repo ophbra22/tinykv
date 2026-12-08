@@ -12,7 +12,7 @@ optional integration test.
 
     make
     make test
-    ./build/tinykv 6380 tinykv.wal
+    ./build/tinykv 6380 tinykv-v2.wal
 
 In another terminal:
 
@@ -50,9 +50,15 @@ accepted. A complete record with a bad checksum or invalid structure fails
 startup rather than being silently discarded. After a storage error, the
 process exits instead of accepting more commands with uncertain state.
 
-Record layout: TKV1 magic (4 bytes), payload size (uint32 LE), payload CRC32
-(uint32 LE), then operation byte, key size (uint32 LE), key and value bytes.
-A delete record carries only the operation and key. There is no separate index.
+Record layout: TKV2 magic (4 bytes), payload size (uint32 LE), payload CRC32
+(uint32 LE), header CRC32 (uint32 LE), then the payload: operation byte, key size
+(uint32 LE), key and value bytes. The header checksum covers the first 12 bytes
+and is checked before using the payload size. A delete record carries only the
+operation and key. There is no separate index.
+
+TKV2 does not migrate TKV1 logs. Keep the old file and start with a new path such
+as `tinykv-v2.wal`. If TinyKV recognizes a TKV1 header, it rejects the file
+without modifying it. Use the earlier version to read an old log if needed.
 
 A reply lost in transit is ambiguous: a write can be on disk even if the
 client never saw its reply. The tests simulate process crashes and partial
@@ -64,7 +70,8 @@ log tails, not power failures, bad disks, or arbitrary filesystem corruption.
 
 Tests cover binary data, reassembly and pipelining, malformed frame rejection,
 exclusive log ownership, recovery of acknowledged writes after SIGKILL, partial
-tail recovery, and refusal to silently discard a checksum failure. They use
+header and payload recovery, checksum failures in both parts, and preservation
+of legacy WAL files. They use
 temporary files and actual loopback connections. A redis-cli test runs when
 the client is installed. Linux CI builds and runs the tests.
 

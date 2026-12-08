@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 BIN = str(Path(sys.argv.pop(1)).resolve())
 
@@ -97,21 +98,56 @@ class Integration(unittest.TestCase):
             self.assertEqual(exchange(port, ("GET", "score"), ("GET", "gone")),
                              [b"$2\r\n94\r\n", b"$-1\r\n"])
 
-    def test_torn_header_and_payload_then_new_write(self):
-        for tail in (b"TKV1\x08", b"TKV1" + struct.pack("<II", 8, 0) + b"S\x01"):
-            with self.subTest(tail=tail):
-                self.wal.unlink(missing_ok=True)
-                with server(self.wal) as (_, port):
-                    self.assertEqual(exchange(port, ("SET", "a", "first")), [b"+OK\r\n"])
-                size = self.wal.stat().st_size
-                with self.wal.open("ab") as f:
-                    f.write(tail)
-                with server(self.wal) as (_, port):
-                    self.assertEqual(self.wal.stat().st_size, size)
-                    self.assertEqual(exchange(port, ("SET", "b", "second")), [b"+OK\r\n"])
-                with server(self.wal) as (_, port):
-                    self.assertEqual(exchange(port, ("GET", "a"), ("GET", "b")),
-                                     [b"$5\r\nfirst\r\n", b"$6\r\nsecond\r\n"])
+    def assert_recovers_from_partial_write(self, keep_bytes):
+        # Obtain a real record from this version's writer rather than encoding one by hand.
+        sample = self.wal.with_name("sample.wal")
+        with server(sample) as (_, port):
+            self.assertEqual(exchange(port, ("SET", "unfinished", "value")), [b"+OK\r\n"])
+        record = sample.read_bytes()
+        self.assertEqual(record[:4], b"TKV2")
+        self.assertGreater(len(record), keep_bytes)
+
+        with server(self.wal) as (_, port):
+            self.assertEqual(exchange(port, ("SET", "first", "saved")), [b"+OK\r\n"])
+        before = self.wal.read_bytes()
+        with self.wal.open("ab") as log:
+            log.write(record[:keep_bytes])
+
+        with server(self.wal) as (_, port):
+            self.assertEqual(self.wal.read_bytes(), before)
+            self.assertEqual(exchange(port, ("SET", "second", "saved")), [b"+OK\r\n"])
+        with server(self.wal) as (_, port):
+            self.assertEqual(exchange(port, ("GET", "first"), ("GET", "second"),
+                                      ("GET", "unfinished")),
+                             [b"$5\r\nsaved\r\n", b"$5\r\nsaved\r\n", b"$-1\r\n"])
+
+    def test_torn_header_then_new_write(self):
+        self.assert_recovers_from_partial_write(6)
+
+    def test_torn_payload_then_new_write(self):
+        self.assert_recovers_from_partial_write(18)  # Full 16-byte header and part of payload.
+
+    def test_header_checksum_failure_is_not_silently_truncated(self):
+        with server(self.wal) as (_, port):
+            self.assertEqual(exchange(port, ("SET", "a", "first")), [b"+OK\r\n"])
+        record = bytearray(self.wal.read_bytes())
+        record[12] ^= 1  # Change only the checksum, not the encoded length.
+        self.wal.write_bytes(record)
+        failed = subprocess.run([BIN, "0", str(self.wal)], capture_output=True, timeout=8)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn(b"WAL header checksum mismatch", failed.stderr)
+        self.assertEqual(self.wal.read_bytes(), bytes(record))
+
+    def test_legacy_wal_is_rejected_without_changes(self):
+        payload = b"S" + struct.pack("<I", 1) + b"aa"
+        complete = b"TKV1" + struct.pack("<II", len(payload), zlib.crc32(payload)) + payload
+        for contents in (complete, complete[:12]):
+            with self.subTest(size=len(contents)):
+                self.wal.write_bytes(contents)
+                failed = subprocess.run([BIN, "0", str(self.wal)], capture_output=True, timeout=8)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn(b"legacy TKV1 WAL is not supported", failed.stderr)
+                self.assertEqual(self.wal.read_bytes(), contents)
 
     def test_checksum_failure_is_not_silently_truncated(self):
         with server(self.wal) as (_, port):

@@ -86,10 +86,14 @@ void Store::recover() {
         std::string header(header_size, '\0');
         auto got = read_up_to(fd_, header.data(), header.size());
         if (got == 0) return;
+        const std::string_view h(header.data(), got);
+        // Reject unsupported formats before repair can change the file.
+        if (h.starts_with("TKV1"))
+            throw std::runtime_error("legacy TKV1 WAL is not supported; use a new TKV2 WAL");
+        if (!h.starts_with(magic) && !magic.starts_with(h))
+            throw std::runtime_error("bad WAL magic");
         if (got != header.size()) { trim(); return; }
-        if (!header.starts_with(magic)) throw std::runtime_error("bad WAL magic");
-            //adding checksum to payload
-        const std::string_view h(header);
+        // The length is not trusted until the header checksum is verified.
         if (crc(h.substr(0, 12)) != get32(h.substr(12, 4)))
             throw std::runtime_error("WAL header checksum mismatch");
         auto len = get32(std::string_view(header).substr(4, 4));
@@ -126,7 +130,7 @@ void Store::append(char op, const std::string& key, const std::string& value) {
     put32(record, static_cast<std::uint32_t>(payload.size()));
     put32(record, crc(payload));
     // checksum for header (magic + length + payload checksum)
-    put32(record, crc(record));  
+    put32(record, crc(record));
     record += payload;
     write_all(fd_, record);
     sync_file(fd_);
