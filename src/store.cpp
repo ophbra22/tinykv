@@ -11,8 +11,8 @@
 
 namespace tinykv {
 namespace {
-constexpr std::string_view magic = "TKV1";
-constexpr std::size_t header_size = 12, min_payload = 5;
+constexpr std::string_view magic = "TKV2";
+constexpr std::size_t header_size = 16, min_payload = 5;
 constexpr std::size_t max_payload = min_payload + 2 * max_argument;
 [[noreturn]] void sys_error(const char* action) {
     throw std::system_error(errno, std::generic_category(), action);
@@ -88,6 +88,10 @@ void Store::recover() {
         if (got == 0) return;
         if (got != header.size()) { trim(); return; }
         if (!header.starts_with(magic)) throw std::runtime_error("bad WAL magic");
+            //adding checksum to payload
+        const std::string_view h(header);
+        if (crc(h.substr(0, 12)) != get32(h.substr(12, 4)))
+            throw std::runtime_error("WAL header checksum mismatch");
         auto len = get32(std::string_view(header).substr(4, 4));
         if (len < min_payload || len > max_payload) throw std::runtime_error("bad WAL length");
         std::string payload(len, '\0');
@@ -121,6 +125,8 @@ void Store::append(char op, const std::string& key, const std::string& value) {
     std::string record(magic);
     put32(record, static_cast<std::uint32_t>(payload.size()));
     put32(record, crc(payload));
+    // checksum for header (magic + length + payload checksum)
+    put32(record, crc(record));  
     record += payload;
     write_all(fd_, record);
     sync_file(fd_);
