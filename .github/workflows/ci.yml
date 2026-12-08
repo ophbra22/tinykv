@@ -1,0 +1,19 @@
+name: Linux CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Redis client
+        run: sudo apt-get update && sudo apt-get install -y redis-tools
+      - name: Build and test with CMake
+        run: |
+          command -v redis-cli
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+      - name: Run under AddressSanitizer and UndefinedBehaviorSanitizer
+        run: make sanitize
