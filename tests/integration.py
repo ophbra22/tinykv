@@ -88,6 +88,22 @@ class Integration(unittest.TestCase):
                 self.assertEqual(stream.read(), b"")
             self.assertEqual(exchange(port, ("PING",)), [b"+PONG\r\n"])
 
+    def test_command_errors_keep_the_connection(self):
+        with server(self.wal) as (_, port):
+            self.assertEqual(exchange(port, ("SET", "k", "v", "EX", "10"), ("GET", "k"),
+                                      ("get",), ("INCR", "k"), ("COMMAND", "DOCS"), ("PING",)),
+                             [b"-ERR wrong number of arguments for 'set' command\r\n",
+                              b"$-1\r\n",
+                              b"-ERR wrong number of arguments for 'get' command\r\n",
+                              b"-ERR unknown command\r\n", b"-ERR unknown command\r\n",
+                              b"+PONG\r\n"])
+
+    def test_oversized_array_is_a_protocol_error(self):
+        with server(self.wal) as (_, port), connect(port) as s, s.makefile("rb") as stream:
+            s.sendall(frame(*(["x"] * 65)))
+            self.assertEqual(stream.readline(), b"-ERR invalid RESP frame\r\n")
+            self.assertEqual(stream.read(), b"")
+
     def test_acknowledged_write_recovery_after_sigkill(self):
         with server(self.wal) as (_, port):
             self.assertEqual(exchange(port, ("SET", "score", "91"), ("SET", "score", "94"),

@@ -35,25 +35,34 @@ bool send_all(int fd, std::string_view bytes) {
     return true;
 }
 std::string execute(tinykv::Store& store, const tinykv::Request& r) {
-    std::string cmd(r.args[0]);
-    if (cmd.size() > 4) return "-ERR unsupported command\r\n";
-    for (auto& ch : cmd) if (ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
-    if (cmd == "PING" && r.count == 1) return "+PONG\r\n";
-    if (cmd == "SET" && r.count == 3) {
-        store.set(std::string(r.args[1]), std::string(r.args[2]));
+    const auto& args = r.args;
+    // Supported command names have at most four letters; checking the length
+    // first avoids copying an argument that may be up to 1 MiB.
+    if (args[0].size() > 4) return "-ERR unknown command\r\n";
+    std::string cmd(args[0]);
+    for (auto& ch : cmd) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+    std::size_t arity = 0;
+    if (cmd == "ping") arity = 1;
+    else if (cmd == "get" || cmd == "del") arity = 2;
+    else if (cmd == "set") arity = 3;
+    else return "-ERR unknown command\r\n";
+    // A wrong argument count is a command error, not a protocol error: reply
+    // and keep the connection, as Redis does.
+    if (args.size() != arity)
+        return "-ERR wrong number of arguments for '" + cmd + "' command\r\n";
+    if (cmd == "ping") return "+PONG\r\n";
+    if (cmd == "set") {
+        store.set(std::string(args[1]), std::string(args[2]));
         return "+OK\r\n";
     }
-    if (cmd == "GET" && r.count == 2) {
-        auto value = store.get(std::string(r.args[1]));
+    if (cmd == "get") {
+        auto value = store.get(std::string(args[1]));
         if (!value) return "$-1\r\n";
         return "$" + std::to_string(value->size()) + "\r\n" + *value + "\r\n";
     }
-    if (cmd == "DEL" && r.count == 2)
-        return store.erase(std::string(r.args[1])) ? ":1\r\n" : ":0\r\n";
-    return "-ERR unsupported command or wrong arity\r\n";
+    return store.erase(std::string(args[1])) ? ":1\r\n" : ":0\r\n";
 }
 void serve(int fd, tinykv::Store& store) {
-    constexpr auto limit = 3 * tinykv::max_argument + 128;
     std::string input;
     char chunk[8192];
     for (;;) {
@@ -73,7 +82,7 @@ void serve(int fd, tinykv::Store& store) {
             used += r.consumed;
         }
         input.erase(0, used);
-        if (input.size() > limit) return;
+        if (input.size() > tinykv::max_frame) return;
     }
 }
 int run(unsigned port, const char* wal) {

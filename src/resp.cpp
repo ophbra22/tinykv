@@ -1,8 +1,15 @@
 #include "resp.hpp"
-#include "store.hpp"
 #include <charconv>
 
 namespace tinykv {
+namespace {
+Request status(State state) {
+    Request r;
+    r.state = state;
+    return r;
+}
+}
+
 Request parse(std::string_view bytes) {
     Request r;
     std::size_t pos = 0;
@@ -18,16 +25,19 @@ Request parse(std::string_view bytes) {
         pos += end + 2;
         return State::complete;
     };
-    if ((r.state = number('*', r.count)) != State::complete) return r;
-    if (r.count == 0 || r.count > r.args.size())
-        return {State::invalid};
-    for (std::size_t i = 0; i < r.count; ++i) {
+    std::size_t count = 0;
+    if ((r.state = number('*', count)) != State::complete) return r;
+    if (count == 0 || count > max_args) return status(State::invalid);
+    r.args.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
         std::size_t len = 0;
-        if ((r.state = number('$', len)) != State::complete) return r;
-        if (len > max_argument) return {State::invalid};
-        if (bytes.size() - pos < len + 2) return {State::incomplete};
-        if (bytes.substr(pos + len, 2) != "\r\n") return {State::invalid};
-        r.args[i] = bytes.substr(pos, len);
+        if ((r.state = number('$', len)) != State::complete) return status(r.state);
+        // Reject a frame as soon as its declared size is too large, so the
+        // server never buffers more than max_frame bytes for one request.
+        if (len > max_argument || pos + len + 2 > max_frame) return status(State::invalid);
+        if (bytes.size() - pos < len + 2) return status(State::incomplete);
+        if (bytes.substr(pos + len, 2) != "\r\n") return status(State::invalid);
+        r.args.push_back(bytes.substr(pos, len));
         pos += len + 2;
     }
     r.consumed = pos;
