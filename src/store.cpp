@@ -58,14 +58,21 @@ void write_all(int fd, std::string_view bytes) {
 }
 
 Store::Store(const std::filesystem::path& log) {
+    // O_APPEND sends every record to the end of the log. O_NOFOLLOW and the
+    // S_ISREG check refuse symlinks and special files; O_NONBLOCK only keeps
+    // open() from hanging if the path is a FIFO.
     fd_ = ::open(log.c_str(), O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
     if (fd_ < 0) sys_error("open WAL");
     try {
         struct stat info{};
         if (::fstat(fd_, &info) < 0) sys_error("stat WAL");
         if (!S_ISREG(info.st_mode)) throw std::runtime_error("WAL must be a regular file");
+        // One writer per log: a second server on the same file would
+        // interleave records.
         if (::flock(fd_, LOCK_EX | LOCK_NB) < 0) sys_error("lock WAL");
         recover();
+        // Sync the directory too, so a newly created log file itself
+        // survives a crash, not only the data written to it.
         auto parent = log.parent_path();
         if (parent.empty()) parent = ".";
         int dir = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -76,6 +83,10 @@ Store::Store(const std::filesystem::path& log) {
 }
 Store::~Store() { ::close(fd_); }
 
+// Replays the log into memory. A short final header or payload is what a
+// crash in the middle of append() leaves behind, so it is truncated. A
+// complete record that fails its checksum or structure checks is not a crash
+// artifact, so startup stops instead of silently dropping data.
 void Store::recover() {
     off_t complete = 0;
     auto trim = [&] {
@@ -123,6 +134,8 @@ void Store::append(char op, const std::string& key, const std::string& value) {
     put32(record, crc(payload));
     record += payload;
     write_all(fd_, record);
+    // Durability point: the record is on disk before the in-memory map
+    // changes and before the client is told the write succeeded.
     sync_file(fd_);
 }
 void Store::set(const std::string& key, const std::string& value) {

@@ -62,6 +62,8 @@ std::string execute(tinykv::Store& store, const tinykv::Request& r) {
     }
     return store.erase(std::string(args[1])) ? ":1\r\n" : ":0\r\n";
 }
+// Serves one connection until it closes, times out or sends an invalid frame.
+// Requests may arrive split across reads or several in one read.
 void serve(int fd, tinykv::Store& store) {
     std::string input;
     char chunk[8192];
@@ -106,10 +108,14 @@ int run(unsigned port, const char* wal) {
     for (;;) {
         Fd client(::accept4(server.get(), nullptr, nullptr, SOCK_CLOEXEC));
         if (client.get() < 0) { if (errno == EINTR) continue; sys_error("accept"); }
+        // One client at a time. The timeout bounds each read or write, not the
+        // whole connection (see Known limitations in the README).
         const timeval timeout{5, 0};
         if (::setsockopt(client.get(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) < 0 ||
             ::setsockopt(client.get(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout) < 0)
             sys_error("client timeout");
+        // A storage error is thrown out of serve() and stops the process: after
+        // a failed write or fsync the state on disk is uncertain.
         serve(client.get(), store);
     }
 }
