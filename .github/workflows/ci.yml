@@ -7,8 +7,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Redis client
-        run: sudo apt-get update && sudo apt-get install -y redis-tools
+      - name: Install Redis client and clang
+        run: sudo apt-get update && sudo apt-get install -y redis-tools clang libclang-rt-dev
       - name: Build and test with CMake
         run: |
           command -v redis-cli
@@ -17,3 +17,5 @@ jobs:
           ctest --test-dir build --output-on-failure
       - name: Run under AddressSanitizer and UndefinedBehaviorSanitizer
         run: make sanitize
+      - name: Fuzz the RESP parser for 60 seconds
+        run: make fuzz FUZZ_SECONDS=60
