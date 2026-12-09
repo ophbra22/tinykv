@@ -1,0 +1,10 @@
+*2
+$3
+GET
+$5
+score
+*2
+$3
+DEL
+$5
+score
